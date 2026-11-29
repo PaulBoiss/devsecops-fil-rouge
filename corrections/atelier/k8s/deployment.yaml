@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cantine
+  labels:
+    # Pod Security Admission : le cluster refuse tout pod qui ne respecte pas le profil restricted
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cantine
+  namespace: cantine
+  annotations:
+    # Exception acceptée : l'application lit sa clé dans l'environnement ; revue au 01/03/2027
+    checkov.io/skip1: CKV_K8S_35=secret lu en variable d'environnement par l'application, revue au 01/03/2027
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cantine
+  template:
+    metadata:
+      labels:
+        app: cantine
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cantine
+          # Image signée, référencée par son empreinte : remplacez par la vôtre (TP 5)
+          image: ghcr.io/<compte>/cantine@sha256:<empreinte>
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 5000
+          env:
+            - name: PAYMENT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cantine-secrets
+                  key: PAYMENT_API_KEY
+            - name: DB_PATH
+              value: /tmp/cantine.db
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 10
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# Seul le trafic entrant vers le port 5000 est permis ; tout le reste est refusé
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cantine
+  namespace: cantine
+spec:
+  podSelector:
+    matchLabels:
+      app: cantine
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: 5000
+  egress: []

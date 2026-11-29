@@ -1,0 +1,3 @@
+# Exceptions Trivy, chacune justifiée et datée (atelier défense).
+# Sortie HTTPS vers Internet : nécessaire pour joindre GHCR et les API AWS tant qu'il n'y a pas de VPC endpoints.
+AWS-0104 exp:2027-03-01
