@@ -1,0 +1,123 @@
+name: CI
+
+# pull_request : le code d'une PR venue d'un fork tourne sans les secrets du dépôt
+# et avec un jeton en lecture seule. Plus jamais pull_request_target avec le code de la PR.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Le minimum par défaut ; un job qui a besoin de plus le déclare lui-même.
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tout l'historique : un secret supprimé reste dans les anciens commits
+          persist-credentials: false
+      - name: Secrets dans tout l'historique (gitleaks)
+        run: |
+          docker run --rm -v "$PWD":/repo \
+            -e GIT_CONFIG_PARAMETERS="'safe.directory=*'" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --no-banner -v --redact /repo
+
+  sast:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Analyse statique du code (Semgrep)
+        run: |
+          docker run --rm -v "$PWD":/src \
+            semgrep/semgrep:1.185.0@sha256:67518c174185a2043fdbed16c70631b79209499b3671178e7194379b48295a0d \
+            semgrep scan --config p/python --config p/flask --metrics=off --severity ERROR --error /src/app
+
+  sca:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dépendances vulnérables (Trivy)
+        run: |
+          docker run --rm -v "$PWD":/src \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            fs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 /src/app
+
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: |
+          pip install -r app/requirements.txt pytest==9.2.0
+          python -m pytest
+
+  image:
+    # Seulement sur main, et seulement si tous les contrôles sont verts
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [secrets, sast, sca, tests]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # pousser sur GHCR
+      id-token: write # jeton OIDC pour la signature keyless
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3 (installe cosign v3.1.4)
+
+      - name: Nom de l'image (GHCR exige des minuscules)
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "IMAGE=ghcr.io/${OWNER,,}/cantine" >> "$GITHUB_ENV"
+
+      - name: Connexion à GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+
+      - name: Construction
+        run: docker build -t "$IMAGE:$GITHUB_SHA" .
+
+      - name: Scan de l'image (bloque sur une vulnérabilité critique corrigeable)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE:$GITHUB_SHA"
+
+      - name: Publication
+        id: push
+        run: |
+          docker push "$IMAGE:$GITHUB_SHA"
+          echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
+      - name: SBOM (CycloneDX)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":/out \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --format cyclonedx --output /out/sbom.cdx.json "$IMAGE:$GITHUB_SHA"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+
+      - name: Signature keyless de l'empreinte (jamais du tag)
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.ref }}
+        run: cosign sign --yes "$IMAGE_REF"

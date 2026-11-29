@@ -1,0 +1,6 @@
+# Secrets de l'historique, révoqués le 01/12/2026 chez leurs fournisseurs (TP 1).
+# Ignorer une détection n'est légitime que si le secret a été révoqué.
+1c6770d37c02ca233c8b7a65b332b5769fa35da6:.env:generic-api-key:2
+322a1b1c8da6de51dfb7f2a6929ea226f9e6ae5c:Dockerfile:generic-api-key:2
+322a1b1c8da6de51dfb7f2a6929ea226f9e6ae5c:app/app.py:generic-api-key:10
+322a1b1c8da6de51dfb7f2a6929ea226f9e6ae5c:infra/main.tf:generic-api-key:70
