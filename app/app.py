@@ -30,7 +30,7 @@ def health():
 def menus():
     day = request.args.get("day", "lundi")
     conn = sqlite3.connect(DB)
-rows = conn.execute("SELECT name, price FROM menus WHERE day = ?", (day,)).fetchall()
+    rows = conn.execute("SELECT name, price FROM menus WHERE day = ?", (day,)).fetchall()
     return jsonify(rows)
 
 
@@ -38,12 +38,12 @@ rows = conn.execute("SELECT name, price FROM menus WHERE day = ?", (day,)).fetch
 def ping():
     host = request.args.get("host", "localhost")
     result = subprocess.run(["ping", "-c", "1", host], shell=False, capture_output=True, text=True)
-return result.stdout
+    return result.stdout
 
 
 @app.route("/import", methods=["POST"])
 def import_menus():
-data = yaml.safe_load(request.data)
+    data = yaml.safe_load(request.data)
     return {"imported": len(data)}
 
 
