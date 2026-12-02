@@ -1,42 +1,81 @@
 name: CI
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize]
   push:
     branches: [main]
 
-permissions: write-all
-
-env:
-  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - name: Checkout du code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Annonce
-        run: echo "Build de la PR ${{ github.event.pull_request.title }}"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: echo "Build de la PR ${PR_TITLE}"
 
-      - uses: tj-actions/changed-files@v45
-
-      - name: Installer l'outil de lint
-        run: curl -sSL https://example.com/install-lint.sh | bash
-
-      - name: Debug
-        run: |
-          env
-          echo "$AWS_SECRET_ACCESS_KEY" | base64 | base64
+      - name: Configuration de Python 3.12
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
 
       - name: Tests
-        run: pip install -r app/requirements.txt && python -m pytest || true
-
-      - name: Build et push
         run: |
-          docker build -t ${{ secrets.DOCKERHUB_USER }}/cantine:latest .
-          echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u ${{ secrets.DOCKERHUB_USER }} --password-stdin
-          docker push ${{ secrets.DOCKERHUB_USER }}/cantine:latest
+          pip install -r app/requirements.txt pytest
+          python -m pytest
+
+  secrets:
+    name: Détection de secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout complet de l'historique
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan Gitleaks
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/repo" \
+            zricethezav/gitleaks:v8.24.2 \
+            detect --source=/repo --verbose --redact
+
+  sast:
+    name: Analyse statique (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout du code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Scan Semgrep (ERROR bloquant)
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/src" \
+            semgrep/semgrep:1.100.0 \
+            semgrep scan --config auto --severity ERROR --error /src/app
+
+  sca:
+    name: Analyse des dépendances (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout du code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Scan Trivy SCA
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/src" \
+            aquasec/trivy:0.76.2 \
+            fs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 /src/app
